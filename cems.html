@@ -29,6 +29,20 @@
             <h2 id="quickChartTitle">監測數據｜近24小時</h2>
             <button type="button" class="quick-chart-close" aria-label="關閉曲線圖" onclick="closeQuickChart()">&times;</button>
         </div>
+        <div class="quick-chart-controls" aria-label="曲線圖日期與範圍">
+            <div class="quick-chart-date-nav">
+                <button type="button" id="quickChartPrevDay" class="quick-chart-date-btn" aria-label="顯示前一天">◀ 前一天</button>
+                <input type="date" id="quickChartDate" aria-label="曲線圖日期">
+                <button type="button" id="quickChartNextDay" class="quick-chart-date-btn" aria-label="顯示後一天">後一天 ▶</button>
+            </div>
+            <label class="quick-chart-range-label" for="quickChartRange">範圍
+                <select id="quickChartRange" aria-label="曲線圖時間範圍">
+                    <option value="24h">近24小時</option>
+                    <option value="7d">近7天</option>
+                    <option value="30d">近30天</option>
+                </select>
+            </label>
+        </div>
         <div id="quickChartStatus" class="quick-chart-status" role="status"></div>
         <div class="quick-chart-canvas"><canvas id="quickHistoryChart"></canvas></div>
     </div>
@@ -123,6 +137,8 @@
             <label><input type="checkbox" class="pollutant-check" value="nox" checked> NOx</label>
             <label><input type="checkbox" class="pollutant-check" value="opac"> OPAC</label>
             <label><input type="checkbox" class="pollutant-check" value="temp"> Temp</label>
+            <label><input type="checkbox" class="pollutant-check" value="vel"> Vel</label>
+            <label><input type="checkbox" class="pollutant-check" value="flow"> Flow</label>
             <label><input type="checkbox" class="pollutant-check" value="urea"> Urea</label>
             <label><input type="checkbox" class="pollutant-check" value="load"> Load</label>
         </div>
@@ -504,34 +520,93 @@
         };
 
         let quickChartInstance = null;
+        let activeQuickChart = null;
+
+        function formatLocalDate(date) {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const day = String(date.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        }
+
+        function getQuickChartWindow() {
+            const dateInput = document.getElementById('quickChartDate');
+            const rangeSelect = document.getElementById('quickChartRange');
+            const selectedDate = dateInput && dateInput.value ? new Date(dateInput.value + 'T00:00:00') : new Date();
+            const endTime = new Date(selectedDate);
+            endTime.setHours(23, 59, 59, 999);
+            const startTime = new Date(selectedDate);
+
+            if (rangeSelect && rangeSelect.value === '7d') {
+                startTime.setDate(startTime.getDate() - 6);
+            } else if (rangeSelect && rangeSelect.value === '30d') {
+                startTime.setDate(startTime.getDate() - 29);
+            }
+            return { startTime, endTime, dateText: formatLocalDate(selectedDate),
+                rangeText: rangeSelect ? rangeSelect.options[rangeSelect.selectedIndex].text : '近24小時' };
+        }
+
+        function syncQuickChartDateButtons() {
+            const dateInput = document.getElementById('quickChartDate');
+            const previousButton = document.getElementById('quickChartPrevDay');
+            const nextButton = document.getElementById('quickChartNextDay');
+            if (!dateInput) return;
+            const today = formatLocalDate(new Date());
+            dateInput.max = today;
+            if (previousButton) previousButton.disabled = !dateInput.value;
+            if (nextButton) nextButton.disabled = !dateInput.value || dateInput.value >= today;
+        }
+
+        function moveQuickChartDate(days) {
+            const dateInput = document.getElementById('quickChartDate');
+            if (!dateInput || !dateInput.value) return;
+            const date = new Date(dateInput.value + 'T00:00:00');
+            date.setDate(date.getDate() + days);
+            const nextDate = formatLocalDate(date);
+            if (nextDate > formatLocalDate(new Date())) return;
+            dateInput.value = nextDate;
+            syncQuickChartDateButtons();
+            renderQuickChart();
+        }
 
         window.openQuickChart = async function(machineId, metricKey) {
             const config = POLLUTANT_CONFIG[metricKey];
             const modal = document.getElementById('quickChartModal');
-            const title = document.getElementById('quickChartTitle');
-            const status = document.getElementById('quickChartStatus');
-            const canvas = document.getElementById('quickHistoryChart');
-            if (!config || !modal || !canvas) return;
+            const dateInput = document.getElementById('quickChartDate');
+            const rangeSelect = document.getElementById('quickChartRange');
+            if (!config || !modal || !dateInput || !rangeSelect) return;
 
+            activeQuickChart = { machineId: Number(machineId), metricKey };
             modal.style.display = 'flex';
-            title.textContent = `#${machineId}｜${config.label}｜近24小時`;
-            status.textContent = '正在載入歷史資料…';
+            dateInput.value = formatLocalDate(new Date());
+            rangeSelect.value = '24h';
+            syncQuickChartDateButtons();
+            if (globalHistoryData.length === 0) await fetchHistoryData();
+            renderQuickChart();
+        };
+
+        function renderQuickChart() {
+            if (!activeQuickChart) return;
+            const { machineId, metricKey } = activeQuickChart;
+            const config = POLLUTANT_CONFIG[metricKey];
+            const status = document.getElementById('quickChartStatus');
+            const title = document.getElementById('quickChartTitle');
+            const canvas = document.getElementById('quickHistoryChart');
+            if (!config || !status || !title || !canvas) return;
+
             if (quickChartInstance) {
                 quickChartInstance.destroy();
                 quickChartInstance = null;
             }
-
-            if (globalHistoryData.length === 0) await fetchHistoryData();
+            const { startTime, endTime, dateText, rangeText } = getQuickChartWindow();
+            title.textContent = `#${machineId}｜${config.label}｜${dateText}｜${rangeText}`;
             if (globalHistoryData.length === 0) {
                 status.textContent = '歷史資料暫時無法取得，請稍後再試。';
                 return;
             }
 
-            const endTime = new Date();
-            const startTime = new Date(endTime.getTime() - 24 * 60 * 60 * 1000);
-            const baseIndex = (Number(machineId) - 1) * 27;
+            const baseIndex = (machineId - 1) * 27;
             const points = [];
-
             globalHistoryData.forEach(row => {
                 if (!row || !row.t || typeof row.d !== 'string') return;
                 const time = new Date(row.t);
@@ -539,69 +614,47 @@
                 const parts = row.d.split(',');
                 const rawValue = parts[baseIndex + config.offset];
                 const value = Number(rawValue);
-                points.push({
-                    x: time,
-                    y: rawValue !== undefined && String(rawValue).trim() !== '' && Number.isFinite(value) && value >= 0
-                        ? value
-                        : null
-                });
+                points.push({ x: time, y: rawValue !== undefined && String(rawValue).trim() !== '' &&
+                    Number.isFinite(value) && value >= 0 ? value : null });
             });
             points.sort((a, b) => a.x - b.x);
 
             if (points.length === 0) {
-                status.textContent = '近24小時沒有可顯示的歷史資料。';
+                status.textContent = `${dateText}（${rangeText}）沒有可顯示的歷史資料。`;
                 return;
             }
-
-            status.textContent = `近24小時共 ${points.length} 筆資料`;
+            status.textContent = `${dateText}｜${rangeText}｜共 ${points.length} 筆資料`;
             const isLight = document.body.classList.contains('light-mode');
             const gridColor = isLight ? '#dddddd' : 'rgba(255,255,255,0.12)';
             const textColor = isLight ? '#555555' : '#cbd5e1';
             const quickDatasets = [{
-                label: config.label,
-                data: points,
-                borderColor: config.color,
-                backgroundColor: config.color,
-                borderWidth: 2,
-                pointRadius: 0,
-                pointHoverRadius: 4,
-                tension: 0.25,
-                spanGaps: false
+                label: config.label, data: points, borderColor: config.color, backgroundColor: config.color,
+                borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.25, spanGaps: false
             }];
-            // 沿用主曲線圖門檻設定，讓彈出圖同步顯示良好、警報與超標界線。
             appendChartThresholdLines(quickDatasets, metricKey, startTime, endTime);
+            const rangeValue = document.getElementById('quickChartRange').value;
             quickChartInstance = new Chart(canvas.getContext('2d'), {
                 type: 'line',
                 data: { datasets: quickDatasets },
                 options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
+                    responsive: true, maintainAspectRatio: false,
                     interaction: { mode: 'index', intersect: false },
                     scales: {
                         x: {
-                            type: 'time',
-                            min: startTime,
-                            max: endTime,
-                            time: { unit: 'hour', tooltipFormat: 'yyyy-MM-dd HH:mm' },
-                            grid: { color: gridColor },
-                            ticks: { color: textColor, maxTicksLimit: 12 }
+                            type: 'time', min: startTime, max: endTime,
+                            time: { unit: rangeValue === '24h' ? 'hour' : 'day', tooltipFormat: 'yyyy-MM-dd HH:mm' },
+                            grid: { color: gridColor }, ticks: { color: textColor, maxTicksLimit: 12 }
                         },
                         y: {
-                            beginAtZero: false,
-                            grid: { color: gridColor },
-                            ticks: { color: textColor },
+                            beginAtZero: false, grid: { color: gridColor }, ticks: { color: textColor },
                             title: { display: true, text: config.unit, color: textColor }
                         }
                     },
                     plugins: {
                         legend: {
                             display: true,
-                            labels: {
-                                color: textColor,
-                                boxWidth: 20,
-                                padding: 10,
-                                font: { size: window.innerWidth < 600 ? 11 : 13 }
-                            }
+                            labels: { color: textColor, boxWidth: 20, padding: 10,
+                                font: { size: window.innerWidth < 600 ? 11 : 13 } }
                         },
                         tooltip: {
                             backgroundColor: isLight ? '#fff' : '#333',
@@ -611,11 +664,20 @@
                     }
                 }
             });
-        };
+        }
+
+        document.getElementById('quickChartDate').addEventListener('change', () => {
+            syncQuickChartDateButtons();
+            renderQuickChart();
+        });
+        document.getElementById('quickChartRange').addEventListener('change', renderQuickChart);
+        document.getElementById('quickChartPrevDay').addEventListener('click', () => moveQuickChartDate(-1));
+        document.getElementById('quickChartNextDay').addEventListener('click', () => moveQuickChartDate(1));
 
         window.closeQuickChart = function() {
             const modal = document.getElementById('quickChartModal');
             if (modal) modal.style.display = 'none';
+            activeQuickChart = null;
             if (quickChartInstance) {
                 quickChartInstance.destroy();
                 quickChartInstance = null;

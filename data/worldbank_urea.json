@@ -6,11 +6,11 @@
   "dataUrl": "https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Monthly.xlsx",
   "license": "CC BY 4.0",
   "latest": {
-    "month": "2026-10",
-    "value": 420.0
+    "month": "2026-11",
+    "value": 414.4
   },
   "previous": {
-    "month": "2026-09",
-    "value": 407.5
+    "month": "2026-10",
+    "value": 420.0
   }
 }

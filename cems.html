@@ -142,7 +142,7 @@
             <label><input type="checkbox" class="pollutant-check" value="urea"> Urea</label>
             <label><input type="checkbox" class="pollutant-check" value="load"> Load</label>
         </div>
-        <small id="chartMetricHint" role="status" style="font-size:0.8rem; color:var(--text-sub);">可多選相同單位；也可同時選 NOx 與尿素噴藥量或負載（雙 Y 軸）</small>
+        <small id="chartMetricHint" role="status" style="font-size:0.8rem; color:var(--text-sub);">可任意多選；各監測項目使用獨立 Y 軸。</small>
     </div>
 
     <div class="control-group">
@@ -170,8 +170,10 @@
         background: rgba(0,0,0,0.2); padding: 10px; border-radius: 8px;
     }
     .control-group { display: flex; align-items: center; gap: 5px; }
-    .checkbox-group { display: flex; gap: 10px; background: rgba(255,255,255,0.1); padding: 3px 8px; border-radius: 4px; }
+    .checkbox-group { display: flex; flex-wrap: wrap; gap: 10px; background: rgba(255,255,255,0.1); padding: 3px 8px; border-radius: 4px; }
     .checkbox-group label { cursor: pointer; display: flex; align-items: center; gap: 3px; font-size: 0.9rem; }
+    #historyChartScroll { overflow-x: auto; overflow-y: hidden; }
+    #historyChartFrame { position: relative; width: 100%; height: 100%; }
     .chart-date-controls { gap: 8px; }
     .date-nav { display: flex; align-items: center; gap: 6px; }
     .date-nav input { min-width: 145px; }
@@ -195,8 +197,8 @@
 </style>
 <div id="chartDataStatus" role="status" style="font-size:0.85rem; color:var(--text-sub); padding:4px 2px;"></div>
 
-    <div class="chart-container">
-        <canvas id="historyChart"></canvas>
+    <div class="chart-container" id="historyChartScroll" role="region" aria-label="歷史監測圖表，可水平捲動" tabindex="0">
+        <div id="historyChartFrame"><canvas id="historyChart"></canvas></div>
     </div>
 <div class="row mb-3"> <div class="col-12">
         <div class="card shadow-sm h-100">
@@ -696,34 +698,34 @@
         });
 
         const chartMetricHint = document.getElementById('chartMetricHint');
-        function isSupportedMetricSelection(keys) {
-            const units = new Set(keys.map(key => POLLUTANT_CONFIG[key].unit));
-            if (units.size <= 1) return true;
-            return keys.length === 2 && keys.includes('nox') && (keys.includes('urea') || keys.includes('load'));
+        // 每個項目保留自己的原始單位與數值刻度。
+        const HISTORY_LIGHT_COLORS = {
+            so2: '#0277bd', nox: '#937500', opac: '#616161', temp: '#c45a00',
+            o2: '#8e24aa', vel: '#00796b', flow: '#2458b8', load: '#16803c', urea: '#d50035'
+        };
+        function historyMetricColor(key, isLight) {
+            return isLight ? HISTORY_LIGHT_COLORS[key] : POLLUTANT_CONFIG[key].color;
         }
+        function historyAxisId(key) { return 'y_' + key; }
         function updateMetricHint(keys) {
             if (!chartMetricHint) return;
-            if (keys.length === 2 && keys.includes('nox') && (keys.includes('urea') || keys.includes('load'))) {
-                const secondLabel = keys.includes('urea') ? '尿素噴藥量 (L/hr)' : '發電負載 (kW)';
-                chartMetricHint.innerText = `雙 Y 軸：NOx (ppm) ＋ ${secondLabel}`;
-            } else {
-                chartMetricHint.innerText = keys.length
-                    ? `目前圖表單位：${POLLUTANT_CONFIG[keys[0]].unit}`
-                    : '可多選相同單位；也可同時選 NOx 與尿素噴藥量或負載（雙 Y 軸）';
-            }
+            chartMetricHint.innerText = keys.length
+                ? `已選 ${keys.length} 項｜${keys.length} 個獨立 Y 軸（曲線與軸同色）`
+                : '請至少選擇一個監測項目';
         }
         document.querySelectorAll('.pollutant-check').forEach(checkbox => {
             checkbox.addEventListener('change', () => {
                 const selectedKeys = Array.from(document.querySelectorAll('.pollutant-check:checked')).map(item => item.value);
-                if (!isSupportedMetricSelection(selectedKeys)) {
-                    checkbox.checked = false;
-                    updateMetricHint(Array.from(document.querySelectorAll('.pollutant-check:checked')).map(item => item.value));
-                    if (chartMetricHint) chartMetricHint.innerText = '跨單位雙軸目前支援 NOx＋尿素噴藥量或 NOx＋發電負載。';
+                if (!selectedKeys.length) {
+                    checkbox.checked = true;
+                    if (chartMetricHint) chartMetricHint.innerText = '請至少保留一個監測項目';
                     return;
                 }
                 updateMetricHint(selectedKeys);
+                if (globalHistoryData.length) window.updateChartFromHistory();
             });
         });
+        updateMetricHint(Array.from(document.querySelectorAll('.pollutant-check:checked')).map(item => item.value));
 
         function appendChartThresholdLines(datasets, metricKey, startTime, endTime, yAxisID = 'y') {
             const thresholds = THRESHOLDS[metricKey];
@@ -771,16 +773,6 @@
                 return;
             }
             const selectedKeys = Array.from(checkedBoxes).map(box => box.value);
-            if (!isSupportedMetricSelection(selectedKeys)) {
-                if (chartMetricHint) chartMetricHint.innerText = '跨單位雙軸目前支援 NOx＋尿素噴藥量或 NOx＋發電負載。';
-                return;
-            }
-            const dualAxis = selectedKeys.length === 2 && selectedKeys.includes('nox') && (selectedKeys.includes('urea') || selectedKeys.includes('load'));
-            const rightMetricKey = dualAxis ? selectedKeys.find(key => key === 'urea' || key === 'load') : null;
-            const leftMetricKey = dualAxis ? 'nox' : selectedKeys[0];
-            const leftAxisLabel = POLLUTANT_CONFIG[leftMetricKey].label;
-            const rightAxisLabel = rightMetricKey ? POLLUTANT_CONFIG[rightMetricKey].label : '';
-
             // 2. 設定時間範圍
             let endTime = dateInput ? new Date(dateInput) : new Date();
             if (dateInput) endTime.setHours(23, 59, 59, 999);
@@ -794,7 +786,7 @@
             
             // 3. 準備多個 Datasets
             const datasets = [];
-            const useRightAxis = dualAxis;
+            const isLight = document.body.classList.contains('light-mode');
 
             checkedBoxes.forEach(checkbox => {
                 const key = checkbox.value;
@@ -820,29 +812,60 @@
                     datasets.push({
                         label: config.label,
                         data: dataPoints,
-                        borderColor: config.color,
-                        backgroundColor: config.color, // Tooltip 顏色
+                        borderColor: historyMetricColor(key, isLight),
+                        backgroundColor: historyMetricColor(key, isLight), // Tooltip 顏色
+                        historyMetricKey: key,
                         borderWidth: 2,
                         pointRadius: 0,
                         pointHoverRadius: 4,
                         tension: 0.3,
-                        yAxisID: dualAxis && (key === 'urea' || key === 'load') ? 'y1' : 'y'
+                        yAxisID: historyAxisId(key)
                     });
-                    appendChartThresholdLines(datasets, key, startTime, endTime, dualAxis && (key === 'urea' || key === 'load') ? 'y1' : 'y');
+                    appendChartThresholdLines(datasets, key, startTime, endTime, historyAxisId(key));
                 }
             });
 
             updateMetricHint(selectedKeys);
-            drawChart(datasets, useRightAxis, leftAxisLabel, rightAxisLabel);
+            drawChart(datasets, selectedKeys);
         };
 
-        // === 3. 繪製圖表 (NOx 與尿素噴藥量/負載支援雙 Y 軸) ===
-        function drawChart(datasets, useRightAxis, leftAxisLabel, rightAxisLabel) {
+        // === 3. 繪製圖表：依勾選項目動態配置並列 Y 軸 ===
+        function buildHistoryScales(selectedKeys, isLight) {
+            const gridColor = isLight ? '#dddddd' : 'rgba(255,255,255,0.1)';
+            const textColor = isLight ? '#666666' : '#aaaaaa';
+            const scales = {
+                x: {
+                    type: 'time',
+                    time: { unit: 'hour', tooltipFormat: 'yyyy-MM-dd HH:mm' },
+                    grid: { color: gridColor },
+                    ticks: { color: textColor }
+                }
+            };
+            selectedKeys.forEach((key, index) => {
+                const color = historyMetricColor(key, isLight);
+                scales[historyAxisId(key)] = {
+                    type: 'linear',
+                    axis: 'y',
+                    display: true,
+                    position: index % 2 === 0 ? 'left' : 'right',
+                    weight: Math.floor(index / 2),
+                    beginAtZero: true,
+                    grid: { color: gridColor, drawOnChartArea: index === 0 },
+                    border: { color },
+                    ticks: { color, maxTicksLimit: 8 },
+                    title: { display: true, text: POLLUTANT_CONFIG[key].label, color }
+                };
+            });
+            return scales;
+        }
+        function drawChart(datasets, selectedKeys) {
             const ctx = document.getElementById('historyChart').getContext('2d');
             if (chartInstance) chartInstance.destroy();
 
+            const frame = document.getElementById('historyChartFrame');
+            // 多軸或窄螢幕時保留實際繪圖區寬度，僅圖表區可水平捲動。
+            frame.style.minWidth = selectedKeys.length === 1 ? '0' : (360 + selectedKeys.length * 84) + 'px';
             const isLight = document.body.classList.contains('light-mode');
-            const gridColor = isLight ? '#dddddd' : 'rgba(255,255,255,0.1)';
             const textColor = isLight ? '#666666' : '#aaaaaa';
 
             chartInstance = new Chart(ctx, {
@@ -855,32 +878,7 @@
                         mode: 'index',
                         intersect: false,
                     },
-                    scales: {
-                        x: {
-                            type: 'time',
-                            time: { unit: 'hour', tooltipFormat: 'yyyy-MM-dd HH:mm' },
-                            grid: { color: gridColor },
-                            ticks: { color: textColor }
-                        },
-                        y: {
-                            type: 'linear',
-                            display: true,
-                            position: 'left',
-                            beginAtZero: true,
-                            grid: { color: gridColor },
-                            ticks: { color: textColor },
-                            title: { display: true, text: leftAxisLabel, color: textColor }
-                        },
-                        y1: {
-                            type: 'linear',
-                            display: useRightAxis, // 只有當選了 Load 時才顯示右軸
-                            position: 'right',
-                            beginAtZero: true,
-                            grid: { drawOnChartArea: false }, // 右軸不畫網格線，避免混亂
-                            ticks: { color: rightAxisLabel.includes('Urea') ? '#ff1744' : '#00e676' },
-                            title: { display: useRightAxis, text: rightAxisLabel, color: rightAxisLabel.includes('Urea') ? '#ff1744' : '#00e676' }
-                        }
-                    },
+                    scales: buildHistoryScales(selectedKeys, isLight),
                     plugins: {
                         legend: { labels: { color: textColor } },
                         tooltip: {
@@ -895,9 +893,26 @@
             });
         }
         function updateChartTheme(isLight) {
-            const gridColor = isLight ? '#dddddd' : 'rgba(255,255,255,0.1)'; const textColor = isLight ? '#666666' : '#aaaaaa';
-            chartInstance.options.scales.x.grid.color = gridColor; chartInstance.options.scales.x.ticks.color = textColor;
-            chartInstance.options.scales.y.grid.color = gridColor; chartInstance.options.scales.y.ticks.color = textColor;
+            const gridColor = isLight ? '#dddddd' : 'rgba(255,255,255,0.1)';
+            const textColor = isLight ? '#666666' : '#aaaaaa';
+            const scales = chartInstance.options.scales;
+            scales.x.grid.color = gridColor;
+            scales.x.ticks.color = textColor;
+            chartInstance.data.datasets.forEach(dataset => {
+                if (!dataset.historyMetricKey) return;
+                const key = dataset.historyMetricKey;
+                const color = historyMetricColor(key, isLight);
+                dataset.borderColor = color;
+                dataset.backgroundColor = color;
+            });
+            Object.keys(scales).filter(id => id.startsWith('y_')).forEach(id => {
+                const scale = scales[id];
+                const color = historyMetricColor(id.slice(2), isLight);
+                scale.grid.color = gridColor;
+                scale.ticks.color = color;
+                scale.title.color = color;
+                scale.border.color = color;
+            });
             chartInstance.options.plugins.legend.labels.color = textColor;
             chartInstance.options.plugins.tooltip.backgroundColor = isLight ? '#fff' : '#333';
             chartInstance.options.plugins.tooltip.titleColor = isLight ? '#000' : '#fff';
